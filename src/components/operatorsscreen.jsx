@@ -2,8 +2,8 @@ import React, { useState, useEffect } from "react";
 import { C, Tag, Gap } from "./shared.jsx";
 import { supabase } from "../services/supabase.jsx";
 
-const ROLES = ["looker","operator","pro-operator"];
-const ROLE_LABELS = {"looker":"Looker","operator":"Operator","pro-operator":"Pro-Operator","endministrator":"Endministrator"};
+const ROLES = ["endfielder","operator","pro-operator"];
+const ROLE_LABELS = {"endfielder":"Endfielder","operator":"Operator","pro-operator":"Pro-Operator","endministrator":"Endministrator"};
 
 async function loadUsers() {
   const { data, error } = await supabase.from("profiles").select("*");

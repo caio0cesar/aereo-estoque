@@ -3,7 +3,7 @@ import { C, Gap } from "./shared.jsx";
 import { getMyRequests, createRequest } from "../services/supabase.jsx";
 
 const TYPE_LABELS = {name:"Nome",sector:"Setor",role:"Role"};
-const ROLE_LABELS = {"looker":"Looker","operator":"Operator","pro-operator":"Pro-Operator"};
+const ROLE_LABELS = {"endfielder":"Endfielder","operator":"Operator","pro-operator":"Pro-Operator"};
 
 export default function ProfileScreen({onBack, profile, sectors}){
   const [requests,setRequests]=useState([]);

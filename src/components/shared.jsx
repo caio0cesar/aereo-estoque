@@ -6,10 +6,10 @@ export const C = {bg:"#071e26",border:"rgba(255,255,255,0.1)",accent:"#1dd1a1",a
 export const isEndministrator = p => p&&p.role==="endministrator";
 export const isProOperator    = p => p&&(p.role==="endministrator"||p.role==="pro-operator");
 export const isOperator       = p => p&&(p.role==="endministrator"||p.role==="pro-operator"||p.role==="operator");
-export const isLooker         = p => p&&p.role==="looker";
+export const isEndfielder         = p => p&&p.role==="endfielder";
 
 export function getRoleLabel(role){
-  const map={"endministrator":"Endministrator","pro-operator":"Pro-Operator","operator":"Operator","looker":"Looker"};
+  const map={"endministrator":"Endministrator","pro-operator":"Pro-Operator","operator":"Operator","endfielder":"Endfielder"};
   return map[role]||role||"";
 }
 
