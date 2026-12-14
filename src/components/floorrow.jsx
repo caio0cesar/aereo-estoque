@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import StackColumn from "./stackcolumn.jsx";
 
@@ -59,6 +59,13 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
   const ghostPos=useRef({x:0,y:0});
   const ghostCur=useRef({x:0,y:0});
   const ghostAnim=useRef(null);
+  const ghostOff=useRef({x:58,y:45});          // ponto exato do dedo dentro do cartão
+  const ghostScale=useRef({cur:0.86,target:0.72});
+  const ghostTilt=useRef({cur:0,target:0});
+  const settleAnim=useRef(null);
+  const lastDragXY=useRef({x:0,y:0});
+  const prevSlotMap=useRef(null);
+  const [,setScrollTick]=useState(0);
   const flingRef=useRef(null);
   const vScrollRef=useRef(null);
   const lastGesture=useRef(0);
@@ -82,20 +89,52 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
     el.style.transform=on?"scale(2.2)":"scale(1)";
     el.style.background=on?"rgba(255,209,102,0.4)":"rgba(255,209,102,0.15)";
   }
-  function placeGhost(x,y){
-    ghostPos.current={x,y};
-    if(ghostAnim.current)return;
+  function paintGhost(){
+    const g=ghostRef.current;if(!g)return;
+    const c=ghostCur.current,o=ghostOff.current;
+    g.style.left=(c.x-o.x)+"px";g.style.top=(c.y-o.y)+"px";
+    g.style.transformOrigin=o.x+"px "+o.y+"px";
+    g.style.transform="rotate("+ghostTilt.current.cur+"deg) scale("+ghostScale.current.cur+")";
+  }
+  function placeGhost(x,y,dx){
+    ghostPos.current={x,y};lastDragXY.current={x,y};
+    if(dx!=null)ghostTilt.current.target=Math.max(-5,Math.min(5,dx*0.35));
+    if(ghostAnim.current||settleAnim.current)return;
     const step=()=>{
       const c=ghostCur.current,t=ghostPos.current;
       c.x+=(t.x-c.x)*0.5;c.y+=(t.y-c.y)*0.5;
       if(Math.abs(t.x-c.x)<0.5&&Math.abs(t.y-c.y)<0.5){c.x=t.x;c.y=t.y;}
-      const g=ghostRef.current;
-      if(g){g.style.left=c.x+"px";g.style.top=c.y+"px";}
-      ghostAnim.current=(c.x!==t.x||c.y!==t.y)?requestAnimationFrame(step):null;
+      ghostScale.current.cur+=(ghostScale.current.target-ghostScale.current.cur)*0.28;
+      ghostTilt.current.target*=0.82;
+      ghostTilt.current.cur+=(ghostTilt.current.target-ghostTilt.current.cur)*0.18;
+      paintGhost();
+      const busy=c.x!==t.x||c.y!==t.y||Math.abs(ghostScale.current.target-ghostScale.current.cur)>0.005||Math.abs(ghostTilt.current.cur)>0.05;
+      ghostAnim.current=busy?requestAnimationFrame(step):null;
     };
     ghostAnim.current=requestAnimationFrame(step);
   }
-  function snapGhost(x,y){ghostPos.current={x,y};ghostCur.current={x,y};if(ghostAnim.current){cancelAnimationFrame(ghostAnim.current);ghostAnim.current=null;}}
+  // Pouso/volta do clone igual à prévia: voa 0,45s voltando ao tamanho cheio,
+  // a caixa pousada reaparece aos 320ms e o clone some com fade no fim.
+  function settleGhost(destX,destY,done){
+    if(ghostAnim.current){cancelAnimationFrame(ghostAnim.current);ghostAnim.current=null;}
+    const from={...ghostCur.current},fromScale=ghostScale.current.cur,fromTilt=ghostTilt.current.cur;
+    const t0=performance.now(),DUR=450;
+    let shown=false;
+    const step=(now)=>{
+      const k=Math.min(1,(now-t0)/DUR),e=1-Math.pow(1-k,3);
+      ghostCur.current={x:from.x+(destX-from.x)*e,y:from.y+(destY-from.y)*e};
+      ghostScale.current.cur=fromScale+(1-fromScale)*e;
+      ghostTilt.current.cur=fromTilt*(1-e);
+      paintGhost();
+      const g=ghostRef.current;
+      if(g&&now-t0>290)g.style.opacity=String(Math.max(0,1-(now-t0-290)/160));
+      if(!shown&&now-t0>=320){shown=true;setDraggingId(null);}
+      if(k<1){settleAnim.current=requestAnimationFrame(step);}
+      else{settleAnim.current=null;setDraggingId(null);setGhostBox(null);dragRef.current=null;if(done)done();}
+    };
+    settleAnim.current=requestAnimationFrame(step);
+  }
+  function snapGhost(x,y){ghostPos.current={x,y};ghostCur.current={x,y};lastDragXY.current={x,y};if(ghostAnim.current){cancelAnimationFrame(ghostAnim.current);ghostAnim.current=null;}}
   function cancelFling(){if(flingRef.current){cancelAnimationFrame(flingRef.current);flingRef.current=null;}}
   function startFling(v){
     cancelFling();
@@ -144,23 +183,41 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
     const step=SLOT_W+GAP;
     let slot=Math.floor(contentX/step);
     const offset=contentX-slot*step;
-    // Inserir entre pilhas (não vale para caixa segurada do Poké: o Poké fica como está)
-    if(dr&&!dr.heldFromPoke&&(offset<20||offset>SLOT_W-20)){
-      const ins=Math.max(0,Math.min(MAX_SLOTS,offset<20?slot:slot+1));
+    const ownFloor=dr&&String(dr.fromFloorId)===floorId;
+    // Inserir entre pilhas: faixa central de 60% do slot é a pilha, as bordas
+    // são a fresta. Não vale para caixa segurada do Poké: o Poké fica como está.
+    if(dr&&!dr.heldFromPoke&&(offset<25||offset>SLOT_W-25)){
+      const ins=Math.max(0,Math.min(MAX_SLOTS,offset<25?slot:slot+1));
+      // Fresta colada na própria pilha única = já está ali, sem indicador
+      if(ownFloor&&dr.fromLen===1&&(ins===dr.fromSlot||ins===dr.fromSlot+1))return null;
       const plan=reg.planInsert(ins,dr.box.id);
       if(plan)return{floorId,slot:plan.final,gv:null,insert:ins};
     }
     slot=Math.max(0,Math.min(MAX_SLOTS-1,slot));
     const group=reg.getSlots()[slot];
     const n=group?group.filter(b=>!(dr&&dr.box&&b.id===dr.box.id)).length:0;
-    if(n===0)return{floorId,slot,gv:0};
+    if(n===0){
+      // Slot vazio não acende: é só a linha vertical na borda dele, como após a última pilha
+      if(dr&&!dr.heldFromPoke){
+        if(ownFloor&&dr.fromLen===1&&slot===dr.fromSlot)return null;
+        const plan=reg.planInsert(slot,dr.box.id);
+        if(plan)return{floorId,slot:plan.final,gv:null,insert:slot};
+      }
+      return{floorId,slot,gv:0};
+    }
     const slotEl=host.querySelector('[data-slotidx="'+slot+'"]');
     const rel=slotEl?y-slotEl.getBoundingClientRect().top:0;
     let gv;
     if(rel<=0)gv=0;
     else{
       const r=Math.floor(rel/PEEK);
-      gv=r<n-1?r:((rel-(n-1)*PEEK)<CARD_H/2?n-1:n);
+      // 30px de cima do cartão da frente = logo atrás da frente; abaixo = frente
+      gv=r<n-1?r:((rel-(n-1)*PEEK)<30?n-1:n);
+    }
+    // Soltar onde já está na própria pilha não mostra indicador
+    if(ownFloor&&slot===dr.fromSlot){
+      const ownVisual=dr.fromLen-1-dr.fromK;
+      if(gv===ownVisual||gv===ownVisual+1)return null;
     }
     return{floorId,slot,gv};
   }
@@ -174,21 +231,23 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
     if(dragRef.current||!ptrs.current.has(rec.id))return;
     const box=floor.boxes.find(b=>String(b.id)===String(rec.boxId));
     if(!box)return;
-    dragRef.current={box,fromFloorId:floor.id,pointerId:rec.id,touch:true};
+    const oi=slots.findIndex(g=>g&&g.some(b=>b.id===box.id));
+    const grp=oi>=0?slots[oi]:[box], k=Math.max(0,grp.findIndex(b=>b.id===box.id));
+    dragRef.current={box,fromFloorId:floor.id,pointerId:rec.id,touch:true,fromSlot:oi,fromK:k,fromLen:grp.length,originRect:rec.rect||null};
     setDraggingId(box.id);
     lockAll(true);                                      // novos toques (2º dedo) ficam sob controle do JS em qualquer andar
     try{scrollRef.current.setPointerCapture(rec.id);}catch(_){}
     if(navigator.vibrate)navigator.vibrate(15);
     vScrollRef.current=scrollParent(scrollRef.current);
+    if(rec.rect)ghostOff.current={x:Math.max(0,Math.min(116,rec.cx-rec.rect.left)),y:Math.max(0,Math.min(90,rec.cy-rec.rect.top))};
+    else ghostOff.current={x:58,y:45};
+    ghostScale.current={cur:0.86,target:0.72};
+    ghostTilt.current={cur:0,target:0};
     snapGhost(rec.cx,rec.cy);
     setGhostBox(box);
-    // Ao pegar, o alvo é o próprio lugar da caixa: nenhuma outra é jogada pro lado.
-    // O espaço só abre quando o dedo passa por cima de outro lugar.
-    const oi=slots.findIndex(g=>g&&g.some(b=>b.id===box.id));
-    if(oi>=0){
-      const grp=slots[oi], k=grp.findIndex(b=>b.id===box.id);
-      applyPreview({floorId:fid,slot:oi,gv:grp.length-1-k});
-    }
+    placeGhost(rec.cx,rec.cy);
+    // Ao pegar, nenhum indicador e nenhuma outra caixa se mexe, igual à prévia.
+    applyPreview(null);
   }
 
   function startHeldDrag(rec){
@@ -199,6 +258,9 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
     try{scrollRef.current.setPointerCapture(rec.id);}catch(_){}
     if(navigator.vibrate)navigator.vibrate(15);
     vScrollRef.current=scrollParent(scrollRef.current);
+    ghostOff.current={x:58,y:45};
+    ghostScale.current={cur:0.72,target:0.72};
+    ghostTilt.current={cur:0,target:0};
     snapGhost(rec.cx,rec.cy);
     setGhostBox(heldPoke.box);
   }
@@ -211,7 +273,9 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
     const boxEl=e.target.closest?e.target.closest("[data-boxid]"):null;
     const onBox=!!(boxEl&&canMove);
     const rec={id:e.pointerId,x:e.clientX,y:e.clientY,lx:e.clientX,ly:e.clientY,cx:e.clientX,cy:e.clientY,
-      boxId:boxEl?boxEl.getAttribute("data-boxid"):null,manual:onBox||dragging,pan:false,t:null,v:0,lt:e.timeStamp};
+      boxId:boxEl?boxEl.getAttribute("data-boxid"):null,manual:onBox||dragging,pan:false,t:null,v:0,lt:e.timeStamp,
+      rect:boxEl?boxEl.getBoundingClientRect():null,pressEl:onBox&&!dragging?boxEl:null};
+    if(rec.pressEl)rec.pressEl.style.transform="scale(0.96)";
     if(!dragging)ptrs.current.forEach(o=>{if(o.t){clearTimeout(o.t);o.t=null;}});
     ptrs.current.set(e.pointerId,rec);
     if(heldPoke&&!dragging){
@@ -219,7 +283,7 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
     }else if(dragging){
       try{scrollRef.current.setPointerCapture(e.pointerId);}catch(_){}
     }else if(onBox&&ptrs.current.size===1){
-      rec.t=setTimeout(()=>startDrag(rec),220);
+      rec.t=setTimeout(()=>{if(rec.pressEl)rec.pressEl.style.transform="";startDrag(rec);},230);
     }
   }
 
@@ -230,12 +294,13 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
     r.lx=e.clientX;r.ly=e.clientY;r.cx=e.clientX;r.cy=e.clientY;
     const dr=dragRef.current, dragging=!!(dr&&dr.touch);
     if(dragging&&dr.pointerId===e.pointerId){       // dedo que segura a caixa
-      placeGhost(e.clientX,e.clientY);
+      placeGhost(e.clientX,e.clientY,dx);
       updateTarget(e.clientX,e.clientY);
       return;
     }
-    if(!r.pan&&(Math.abs(e.clientX-r.x)>8||Math.abs(e.clientY-r.y)>8)){
+    if(!r.pan&&(Math.abs(e.clientX-r.x)>12||Math.abs(e.clientY-r.y)>12)){
       r.pan=true;
+      if(r.pressEl){r.pressEl.style.transform="";r.pressEl=null;}
       if(r.t){clearTimeout(r.t);r.t=null;}
     }
     if(!r.manual)return;
@@ -244,6 +309,8 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
       if(scrollRef.current)scrollRef.current.scrollLeft-=dx;
       if(!r.vsp)r.vsp=scrollParent(scrollRef.current)||document.scrollingElement||document.documentElement;
       r.vsp.scrollTop-=dy;
+      // Rolando com o outro dedo, o alvo embaixo do dedo que segura se atualiza
+      if(dragging)updateTarget(lastDragXY.current.x,lastDragXY.current.y);
       const dt=Math.max(1,e.timeStamp-r.lt);
       r.v=0.7*r.v+0.3*(-dx/dt);
     }
@@ -253,28 +320,58 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
   function onPointerEnd(e){
     const r=ptrs.current.get(e.pointerId);
     if(!r)return;
+    if(r.pressEl){r.pressEl.style.transform="";r.pressEl=null;}
     if(r.t)clearTimeout(r.t);
     ptrs.current.delete(e.pointerId);
     const dr=dragRef.current;
     if(dr&&dr.touch&&dr.pointerId===e.pointerId){
       lastGesture.current=Date.now();
       lockAll(false);
-      setGhostBox(null);setDraggingId(null);
       const p=previewRef.current;
       applyPreview(null);
       if(dr.heldFromPoke){
+        setGhostBox(null);setDraggingId(null);
         if(e.type==="pointerup"&&p&&!p.poke&&onPlaceHeldPoke)onPlaceHeldPoke(p.floorId,p.slot,p.gv);
         dragRef.current=null;
         return;
       }
       if(e.type==="pointerup"&&p&&p.poke&&onPokeBox){
+        setGhostBox(null);setDraggingId(null);
         onPokeBox(dr.box,dr.fromFloorId);
         dragRef.current=null;
         return;
       }
       const reg=p&&!p.poke?FLOORS.get(p.floorId):null;
-      if(e.type==="pointerup"&&p&&!p.poke&&reg)reg.drop(p.slot,p.gv,p.insert);   // solta no andar de destino (pode ser outro andar)
-      else dragRef.current=null;
+      const targetGroup=reg&&p.insert==null?reg.getSlots()[p.slot]:null;
+      const targetOthers=targetGroup?targetGroup.filter(b=>b.id!==dr.box.id).length:0;
+      const willDrop=e.type==="pointerup"&&p&&!p.poke&&reg&&targetOthers<10;
+      // Destino do pouso do clone, calculado antes de soltar (geometria atual)
+      let dest=null;
+      if(willDrop){
+        const host=document.querySelector('[data-floorid="'+p.floorId+'"]');
+        const slotEl=host?host.querySelector('[data-slotidx="'+p.slot+'"]'):null;
+        if(slotEl){
+          const sr=slotEl.getBoundingClientRect();
+          const topOff=p.insert!=null?0:(p.gv||0)*PEEK;
+          dest={x:sr.left+ghostOff.current.x,y:sr.top+topOff+ghostOff.current.y};
+        }
+      }
+      if(e.type==="pointerup"&&p&&!p.poke&&reg&&targetOthers>=10)alert("Máximo de 10 caixas por pilha!");
+      if(willDrop)reg.drop(p.slot,p.gv,p.insert);   // solta no andar de destino (pode ser outro andar)
+      if(!dest){
+        const originSlotEl=scrollRef.current?scrollRef.current.querySelector('[data-slotidx="'+dr.fromSlot+'"]'):null;
+        if(originSlotEl){
+          const sr=originSlotEl.getBoundingClientRect();
+          dest={x:sr.left+ghostOff.current.x,y:sr.top+(dr.fromLen-1-dr.fromK)*PEEK+ghostOff.current.y};
+        }else if(dr.originRect)dest={x:dr.originRect.left+ghostOff.current.x,y:dr.originRect.top+ghostOff.current.y};
+      }
+      if(dest){
+        // Clone pousa/volta em 0,45s; até lá nenhum novo arraste começa
+        dragRef.current={touch:true,pointerId:-1,settling:true,box:dr.box};
+        settleGhost(dest.x,dest.y);
+      }else{
+        setGhostBox(null);setDraggingId(null);dragRef.current=null;
+      }
       return;
     }
     if(r.pan){
@@ -330,7 +427,33 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
   // Registra este andar (sempre com as funções mais recentes) e limpa ao desmontar
   FLOORS.set(fid,{getSlots:()=>slotsRef.current,setPreview,lock:lockScroll,drop:dropOnSlot,planInsert:(ins,id)=>planInsert(slotsRef.current,ins,id)});
   useEffect(()=>()=>{FLOORS.delete(fid);},[fid]);
-  useEffect(()=>()=>{cancelFling();if(ghostAnim.current)cancelAnimationFrame(ghostAnim.current);},[]);
+  useEffect(()=>()=>{cancelFling();if(ghostAnim.current)cancelAnimationFrame(ghostAnim.current);if(settleAnim.current)cancelAnimationFrame(settleAnim.current);},[]);
+
+  // Vizinhas só deslizam DEPOIS de soltar (FLIP 0,55s, igual à prévia):
+  // durante o arraste ninguém se mexe e nenhum espaço se abre.
+  useLayoutEffect(()=>{
+    const map={};
+    slots.forEach((g,i)=>{if(g)map[g[0].stackId||g[0].id]=i;});
+    const prev=prevSlotMap.current;
+    if(prev&&scrollRef.current){
+      Object.keys(map).forEach(k=>{
+        if(prev[k]!=null&&prev[k]!==map[k]){
+          const sel='[data-stackkey="'+(window.CSS&&CSS.escape?CSS.escape(k):k)+'"]';
+          const el=scrollRef.current.querySelector(sel);
+          if(el){
+            el.style.transition="none";
+            el.style.transform="translateX("+((prev[k]-map[k])*(SLOT_W+GAP))+"px)";
+            requestAnimationFrame(()=>{requestAnimationFrame(()=>{
+              el.style.transition="transform 0.55s cubic-bezier(0.22,1,0.36,1), height 0.3s cubic-bezier(0.22,1.15,0.36,1)";
+              el.style.transform="translateX(0)";
+              setTimeout(()=>{el.style.transform="";el.style.transition="";},600);
+            });});
+          }
+        }
+      });
+    }
+    prevSlotMap.current=map;
+  });
 
   // Ignora o "click" que o navegador dispara logo depois de arrastar/rolar
   function safeClick(b){
@@ -338,38 +461,60 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
     onClickBox(b);
   }
 
-  // Inserir entre pilhas: as vizinhas deslizam abrindo o espaço (transform),
-  // sem mudar o layout nem o alvo calculado debaixo do dedo.
-  const insPlan=preview&&preview.insert!=null?planInsert(slots,preview.insert,draggingId):null;
+  // Inserir entre pilhas, igual à prévia: só uma linha vertical fina de 4px
+  // na fresta de 8px. Sem espaço tracejado, sem bolinha, sem numeração e
+  // sem nenhuma vizinha se mexendo durante o arraste.
+  const insAt=preview&&preview.insert!=null?preview.insert:null;
+  const pileH=g=>g?CARD_H+(g.length-1)*PEEK:0;
+  const insLineH=insAt!=null?Math.max(SLOT_H-10,pileH(slots[insAt-1]),pileH(slots[insAt])):0;
+  const drNow=dragRef.current;
+  const originSlot=drNow&&drNow.touch&&!drNow.settling&&String(drNow.fromFloorId)===fid?drNow.fromSlot:-1;
   const scroller=React.createElement("div",{
     ref:scrollRef,"data-floorid":fid,
     onPointerDown,onPointerMove,onPointerUp:onPointerEnd,onPointerCancel:onPointerEnd,
     onContextMenu:e=>e.preventDefault(),
+    onScroll:()=>{if(preview&&preview.gv!=null)setScrollTick(t=>t+1);},
     style:{display:"flex",overflowX:"auto",gap:GAP,padding:"8px 4px 14px",minHeight:SLOT_H+22,WebkitOverflowScrolling:"touch",touchAction:"pan-x pan-y",overscrollBehaviorX:"contain",position:"relative",userSelect:"none",WebkitUserSelect:"none",WebkitTouchCallout:"none"}
   },
     slots.map((group,slotIdx)=>{
-      const previewGv=preview&&preview.slot===slotIdx?preview.gv:null;
+      const previewGv=preview&&preview.slot===slotIdx&&preview.insert==null?preview.gv:null;
       const isOver=dragOverSlot===slotIdx||previewGv!=null;
-      const rowsN=group?group.filter(b=>!(previewGv!=null&&b.id===draggingId)).length+(previewGv!=null?1:0):0;
-      const shiftX=insPlan&&insPlan.dir===1&&slotIdx>=insPlan.at&&slotIdx<insPlan.empty?(SLOT_W+GAP)
-        :insPlan&&insPlan.dir===-1&&slotIdx>insPlan.empty&&slotIdx<insPlan.at?-(SLOT_W+GAP):0;
+      const isOrigin=slotIdx===originSlot;
       return React.createElement("div",{
         key:slotIdx,"data-slotidx":slotIdx,
         onDragOver:e=>{e.preventDefault();e.dataTransfer.dropEffect="move";setDragOverSlot(slotIdx);},
         onDragLeave:e=>{if(!e.currentTarget.contains(e.relatedTarget))setDragOverSlot(-1);},
         onDrop:e=>{e.preventDefault();e.stopPropagation();dropOnSlot(slotIdx);},
         onClick:()=>{if(heldPoke&&onPlaceHeldPoke)onPlaceHeldPoke(floor.id,slotIdx,null);},
-        style:{flexShrink:0,width:SLOT_W,height:group?(CARD_H+(Math.max(rowsN,1)-1)*PEEK):SLOT_H,minHeight:SLOT_H,border:isOver?"2px dashed #1dd1a1":(group?"none":"1px dashed rgba(255,255,255,0.07)"),borderRadius:12,background:isOver?"rgba(29,209,161,0.06)":"transparent",position:"relative",transform:"translateX("+shiftX+"px)",transition:"transform 0.28s cubic-bezier(0.22,1,0.36,1), height 0.28s cubic-bezier(0.22,1,0.36,1), border-color 0.15s, background 0.15s",cursor:heldPoke?"pointer":undefined}      },
-        group&&React.createElement(StackColumn,{group,mascot,products,onClickBox:safeClick,dragRef,draggingId,setDraggingId,floorId:floor.id,canMove,scrollRef,previewGv,profile,onReturnPoke,onDropOnStack:(targetBoxId,fid2,touchSlotIdx)=>dropOnSlot(touchSlotIdx!=null?touchSlotIdx:slotIdx)})
+        style:{flexShrink:0,width:SLOT_W,height:group?(CARD_H+(group.length-1)*PEEK):SLOT_H,minHeight:SLOT_H,border:isOver?"2px dashed #1dd1a1":isOrigin?"1px dashed rgba(29,209,161,0.3)":(group?"none":"1px dashed rgba(255,255,255,0.07)"),borderRadius:12,background:isOver?"rgba(29,209,161,0.06)":isOrigin?"rgba(29,209,161,0.04)":"transparent",position:"relative",transition:"height 0.3s cubic-bezier(0.22,1.15,0.36,1), border-color 0.15s, background 0.15s",cursor:heldPoke?"pointer":undefined}      },
+        group&&React.createElement(StackColumn,{group,mascot,products,onClickBox:safeClick,dragRef,draggingId,setDraggingId,floorId:floor.id,canMove,scrollRef,previewGv,profile,onReturnPoke,stackKey:group[0].stackId||group[0].id,onDropOnStack:(targetBoxId,fid2,touchSlotIdx)=>dropOnSlot(touchSlotIdx!=null?touchSlotIdx:slotIdx)})
       );
     }),
-    insPlan&&React.createElement("div",{style:{position:"absolute",top:8,left:4+insPlan.final*(SLOT_W+GAP),width:SLOT_W,height:SLOT_H,border:"2px dashed #1dd1a1",borderRadius:12,background:"rgba(29,209,161,0.06)",pointerEvents:"none",transition:"left 0.28s cubic-bezier(0.22,1,0.36,1)",userSelect:"none",WebkitUserSelect:"none"}})
+    insAt!=null&&React.createElement("div",{style:{position:"absolute",top:8,left:Math.max(0,insAt*(SLOT_W+GAP)-2),width:4,height:insLineH,borderRadius:2,background:"#1dd1a1",boxShadow:"0 0 0 3px rgba(29,209,161,0.18)",pointerEvents:"none",animation:"dropFade 0.18s ease",zIndex:5,userSelect:"none",WebkitUserSelect:"none"}})
   );
+
+  // Pílula acima da pilha alvo, só "X de Y" (portal para não ser cortada pelo scroll)
+  let pill=null;
+  if(preview&&preview.insert==null&&preview.gv!=null&&scrollRef.current&&slots[preview.slot]){
+    const host=scrollRef.current, hr=host.getBoundingClientRect();
+    const grp=slots[preview.slot];
+    const total=grp.filter(b=>b.id!==draggingId).length+1;
+    const pos=total-preview.gv;
+    const px=hr.left+4+preview.slot*(SLOT_W+GAP)-host.scrollLeft+58;
+    const py=hr.top+8-10;
+    pill=createPortal(
+      React.createElement("div",{style:{position:"fixed",left:px,top:py,transform:"translate(-50%,-100%)",background:"#0b2533",border:"1px solid rgba(29,209,161,0.45)",borderRadius:999,padding:"7px 12px",fontSize:12,color:"#e4f5f0",zIndex:900,pointerEvents:"none",animation:"pillPop 0.25s cubic-bezier(0.22,1.3,0.36,1)",boxShadow:"0 6px 18px rgba(0,0,0,0.55)",userSelect:"none",WebkitUserSelect:"none"}},
+        React.createElement("span",{style:{color:"#1dd1a1",fontWeight:800}},pos),
+        " de "+total
+      ),
+      document.body
+    );
+  }
 
   const ghost=ghostBox&&createPortal(
     React.createElement("div",{
-      ref:el=>{ghostRef.current=el;if(el){el.style.left=ghostCur.current.x+"px";el.style.top=ghostCur.current.y+"px";if(!el.dataset.on){el.dataset.on="1";el.style.transform="translate(-50%,-50%) scale(0.9)";requestAnimationFrame(()=>{if(el.isConnected)el.style.transform="translate(-50%,-50%) scale(0.72)";});}}},
-      style:{position:"fixed",left:0,top:0,width:116,height:90,zIndex:1000,pointerEvents:"none",transform:"translate(-50%,-50%) scale(0.72)",background:"rgba(12,58,78,0.98)",border:"2px solid #1dd1a1",borderRadius:10,padding:"8px 9px",boxShadow:"0 0 0 3px rgba(29,209,161,0.25), 0 12px 28px rgba(0,0,0,0.7)",boxSizing:"border-box",overflow:"hidden",transition:"transform 0.18s cubic-bezier(0.22,1,0.36,1)",userSelect:"none",WebkitUserSelect:"none",WebkitTouchCallout:"none"}
+      ref:el=>{ghostRef.current=el;if(el)paintGhost();},
+      style:{position:"fixed",left:0,top:0,width:116,height:90,zIndex:1000,pointerEvents:"none",willChange:"transform,left,top",background:"rgba(12,58,78,0.98)",border:"2px solid #1dd1a1",borderRadius:10,padding:"8px 9px",boxShadow:"0 0 0 3px rgba(29,209,161,0.25), 0 12px 28px rgba(0,0,0,0.7)",boxSizing:"border-box",overflow:"hidden",userSelect:"none",WebkitUserSelect:"none",WebkitTouchCallout:"none"}
     },
       React.createElement("div",{style:{fontWeight:800,fontSize:12,color:"#e4f5f0",wordBreak:"break-all",marginBottom:6}},ghostBox.sku),
       React.createElement("div",{style:{borderTop:"1px dashed rgba(29,209,161,0.2)",marginBottom:6}}),
@@ -379,5 +524,5 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
     document.body
   );
 
-  return React.createElement(React.Fragment,null,scroller,ghost);
+  return React.createElement(React.Fragment,null,scroller,pill,ghost);
 }
