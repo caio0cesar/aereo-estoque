@@ -24,7 +24,7 @@ export default function StackColumn({group,mascot,products,onClickBox,dragRef,dr
   const colHeight=N<=1?CARD_H:CARD_H+(N-1)*PEEK;
 
   return React.createElement("div",{
-    style:{position:"relative",width:116,flexShrink:0,height:colHeight,marginRight:6,transition:"height 0.18s ease"},
+    style:{position:"relative",width:116,flexShrink:0,height:colHeight,marginRight:6,transition:"height 0.28s cubic-bezier(0.22,1,0.36,1)"},
     onDragOver:e=>e.preventDefault(),
     onDrop:e=>{e.preventDefault();e.stopPropagation();if(dragRef.current)onDropOnStack(group[0].id,floorId);}
   },
@@ -35,9 +35,9 @@ export default function StackColumn({group,mascot,products,onClickBox,dragRef,dr
         return React.createElement("div",{key:"__gap",style:{
           position:"absolute",top:topOffset,left:0,width:"100%",height:CARD_H,boxSizing:"border-box",
           border:"2px dashed #1dd1a1",borderRadius:10,background:"rgba(29,209,161,0.10)",
-          zIndex:r+1,pointerEvents:"none",transition:"top 0.18s ease"
+          zIndex:r+1,pointerEvents:"none",transition:"top 0.28s cubic-bezier(0.22,1,0.36,1)",userSelect:"none",WebkitUserSelect:"none",WebkitTouchCallout:"none"
         }},
-          React.createElement("div",{style:{padding:"5px 8px",fontSize:9,fontWeight:700,color:"#1dd1a1"}},"solte aqui")
+          N>1&&React.createElement("div",{style:{padding:"5px 8px",fontSize:9,fontWeight:700,color:"#1dd1a1"}},(N-previewGv)+" de "+N)
         );
       }
 
@@ -58,9 +58,9 @@ export default function StackColumn({group,mascot,products,onClickBox,dragRef,dr
           border:"1px "+(poked?"dashed #ffd166":"solid "+(vi&&vi.days<=90?vi.color+"cc":isFront?"rgba(29,209,161,0.5)":"rgba(29,209,161,0.28)")),
           borderRadius:10, padding:"8px 9px", cursor:canMove?"grab":"pointer", overflow:"hidden",
           transform:"translateY("+(isHov?-10:0)+"px)",
-          transition:"transform 0.18s ease, top 0.18s ease, box-shadow 0.18s, opacity 0.15s",
+          transition:"transform 0.28s cubic-bezier(0.22,1,0.36,1), top 0.28s cubic-bezier(0.22,1,0.36,1), box-shadow 0.18s, opacity 0.15s",
           zIndex:isHov?100:r+1,
-          opacity:draggingId===box.id?0.35:1,
+          opacity:draggingId===box.id?0:1,pointerEvents:draggingId===box.id?"none":undefined,
           boxShadow:isHov?"0 8px 20px rgba(0,0,0,0.8)":isFront?"0 4px 14px rgba(0,0,0,0.6)":"0 2px 6px rgba(0,0,0,0.5)",
           userSelect:"none", WebkitUserSelect:"none", WebkitTouchCallout:"none",
           touchAction:canMove?"none":undefined,
