@@ -150,22 +150,35 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
     flingRef.current=requestAnimationFrame(step);
   }
 
-  // Plano para inserir uma caixa sozinha entre pilhas (antes do slot `ins`),
-  // deslocando as pilhas vizinhas até um slot vazio. A caixa arrastada, se
-  // estiver sozinha neste andar, libera o slot de origem.
+  // Plano para inserir uma caixa sozinha entre duas pilhas ocupadas (antes do
+  // slot `ins`), deslocando as pilhas vizinhas até um slot vazio. A caixa
+  // arrastada, se estiver sozinha neste andar, libera o slot de origem.
+  // Um espaço vazio que já existe ENTRE caixas é respeitado: prefere deslocar
+  // até um vazio fora do conjunto (antes da primeira ou depois da última
+  // pilha), o que só empurra o vazio junto, sem fechar/aglomerar as caixas.
+  // Só usa um vazio do meio se não houver vazio fora do conjunto.
   function planInsert(slotsArr,ins,draggedId){
     const occ=slotsArr.map(g=>!!g&&!(g.length===1&&g[0].id===draggedId));
     if(ins<MAX_SLOTS&&!occ[ins])return{at:ins,final:ins,empty:ins,dir:0};
-    for(let e=ins;e<MAX_SLOTS;e++)if(!occ[e])return{at:ins,final:ins,empty:e,dir:1};
-    for(let e=ins-1;e>=0;e--)if(!occ[e])return{at:ins,final:ins-1,empty:e,dir:-1};
+    const right=[],left=[];
+    for(let e=ins;e<MAX_SLOTS;e++)if(!occ[e])right.push(e);
+    for(let e=ins-1;e>=0;e--)if(!occ[e])left.push(e);
+    const extR=right.find(e=>!occ.slice(e+1).some(Boolean));
+    const extL=left.find(e=>!occ.slice(0,e).some(Boolean));
+    if(extR!=null&&(extL==null||extR-ins<=ins-1-extL))return{at:ins,final:ins,empty:extR,dir:1};
+    if(extL!=null)return{at:ins,final:ins-1,empty:extL,dir:-1};
+    if(right.length&&( !left.length||right[0]-ins<=ins-1-left[0]))return{at:ins,final:ins,empty:right[0],dir:1};
+    if(left.length)return{at:ins,final:ins-1,empty:left[0],dir:-1};
     return null;
   }
 
   // Descobre em qual andar/slot o dedo está e em qual posição da pilha inserir.
   // gv = posição visual (0 = topo/atrás, n = embaixo/na frente), calculada sem contar o espaço de preview
   // para o resultado não "tremer" quando o espaço se abre.
-  // Perto da borda entre dois slots o alvo é inserir ENTRE as pilhas (insert),
-  // deslocando as vizinhas; no centro do slot o alvo é a pilha (gv).
+  // Perto da borda entre dois slots, a barra de inserir no meio só aparece
+  // quando tem pilha ocupada dos DOIS lados da fresta. Se um dos lados é
+  // espaço vazio, o destino é esse slot vazio, só contornado, sem barra e
+  // sem frase. No centro do slot o alvo é a pilha (gv) ou o slot vazio.
   // A conta usa a geometria sem transform, para o deslocamento do preview
   // não mudar o alvo debaixo do dedo.
     function targetAt(x,y){
@@ -184,25 +197,41 @@ export default function FloorRow({floor,mascot,products,onClickBox,onUpdateFloor
     let slot=Math.floor(contentX/step);
     const offset=contentX-slot*step;
     const ownFloor=dr&&String(dr.fromFloorId)===floorId;
-    // Inserir entre pilhas: faixa central de 60% do slot é a pilha, as bordas
-    // são a fresta. Não vale para caixa segurada do Poké: o Poké fica como está.
+    const slotsArr=reg.getSlots();
+    // Ocupado de verdade: o slot de origem de uma caixa sozinha conta como
+    // vazio, porque ela saiu da pilha e está no dedo.
+    const occAt=i=>{
+      if(i<0||i>=MAX_SLOTS)return false;
+      const g=slotsArr[i];
+      return!!g&&!(g.length===1&&dr&&g[0].id===dr.box.id);
+    };
+    const ownOrigin=i=>ownFloor&&dr.fromLen===1&&i===dr.fromSlot;
+    // Faixa central de 60% do slot é a pilha, as bordas são a fresta.
+    // Não vale para caixa segurada do Poké: o Poké fica como está.
     if(dr&&!dr.heldFromPoke&&(offset<25||offset>SLOT_W-25)){
       const ins=Math.max(0,Math.min(MAX_SLOTS,offset<25?slot:slot+1));
-      // Fresta colada na própria pilha única = já está ali, sem indicador
-      if(ownFloor&&dr.fromLen===1&&(ins===dr.fromSlot||ins===dr.fromSlot+1))return null;
-      const plan=reg.planInsert(ins,dr.box.id);
-      if(plan)return{floorId,slot:plan.final,gv:null,insert:ins};
+      if(occAt(ins-1)&&occAt(ins)){
+        // Caixa dos dois lados: barra fina de inserir no meio, como aprovado
+        const plan=reg.planInsert(ins,dr.box.id);
+        if(plan)return{floorId,slot:plan.final,gv:null,insert:ins};
+      }else{
+        // Um dos lados vazio: destino é o quadradinho vazio contornado,
+        // sem barra. Prefere o slot embaixo do dedo, se ele for o vazio;
+        // o slot de origem sozinho não é destino (já está ali).
+        const fingerSlot=Math.max(0,Math.min(MAX_SLOTS-1,slot));
+        const candidates=[fingerSlot,ins,ins-1];
+        const emptySlot=candidates.find(i=>i>=0&&i<MAX_SLOTS&&!occAt(i)&&!ownOrigin(i)&&(i===ins||i===ins-1));
+        if(emptySlot!=null)return{floorId,slot:emptySlot,gv:0};
+        // Sem vazio ao lado (borda do andar junto de uma pilha): cai para a pilha
+      }
     }
     slot=Math.max(0,Math.min(MAX_SLOTS-1,slot));
-    const group=reg.getSlots()[slot];
+    const group=slotsArr[slot];
     const n=group?group.filter(b=>!(dr&&dr.box&&b.id===dr.box.id)).length:0;
     if(n===0){
-      // Slot vazio não acende: é só a linha vertical na borda dele, como após a última pilha
-      if(dr&&!dr.heldFromPoke){
-        if(ownFloor&&dr.fromLen===1&&slot===dr.fromSlot)return null;
-        const plan=reg.planInsert(slot,dr.box.id);
-        if(plan)return{floorId,slot:plan.final,gv:null,insert:slot};
-      }
+      // Slot vazio: só o quadradinho contornado para soltar ali, sem barra
+      // e sem frase. Soltar no próprio slot de origem não mostra indicador.
+      if(dr&&!dr.heldFromPoke&&ownOrigin(slot))return null;
       return{floorId,slot,gv:0};
     }
     const slotEl=host.querySelector('[data-slotidx="'+slot+'"]');
